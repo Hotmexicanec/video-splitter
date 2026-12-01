@@ -179,13 +179,35 @@
   async function ensureFFmpeg() {
     if (loaded) return;
     setStatus("Завантаження обробника відео (один раз, ~30 МБ)…");
-    ffmpeg = new FFmpegWASM.FFmpeg();
-    await ffmpeg.load({
-      classWorkerURL: await blobURL(FFMPEG_BASE + "/814.ffmpeg.js", "text/javascript"),
-      coreURL: await blobURL(CORE_BASE + "/ffmpeg-core.js", "text/javascript"),
-      wasmURL: await blobURL(CORE_BASE + "/ffmpeg-core.wasm", "application/wasm"),
-    });
-    loaded = true;
+    const workerURL = await blobURL(FFMPEG_BASE + "/814.ffmpeg.js", "text/javascript");
+    const attempts = [
+      // спроба 1: ядро напряму з CDN
+      async () => ({
+        classWorkerURL: workerURL,
+        coreURL: CORE_BASE + "/ffmpeg-core.js",
+        wasmURL: CORE_BASE + "/ffmpeg-core.wasm",
+      }),
+      // спроба 2: ядро через локальні blob-посилання
+      async () => ({
+        classWorkerURL: workerURL,
+        coreURL: await blobURL(CORE_BASE + "/ffmpeg-core.js", "text/javascript"),
+        wasmURL: await blobURL(CORE_BASE + "/ffmpeg-core.wasm", "application/wasm"),
+      }),
+    ];
+    let lastErr;
+    for (const make of attempts) {
+      const f = new FFmpegWASM.FFmpeg();
+      try {
+        await f.load(await make());
+        ffmpeg = f;
+        loaded = true;
+        return;
+      } catch (e) {
+        lastErr = e;
+        try { f.terminate(); } catch {}
+      }
+    }
+    throw new Error("Не вдалося запустити обробник відео. Перевірте інтернет, вимкніть блокувальник реклами/VPN і спробуйте ще раз. (" + (lastErr && lastErr.message ? lastErr.message : lastErr) + ")");
   }
 
   const toSec = (h, m, s) => (+h) * 3600 + (+m) * 60 + parseFloat(s);
