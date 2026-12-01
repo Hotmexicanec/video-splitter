@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14161f">
+<title>Auto Video Splitter</title>
+<style>
+  :root {
+    --bg: #14161f;
+    --surface: #1d2030;
+    --line: #2d3248;
+    --text: #eceef6;
+    --muted: #98a0bd;
+    --accent: #7cc4ff;
+    --accent-ink: #08131f;
+    --ok: #8de0a8;
+    --err: #ff8f9c;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.5;
+    min-height: 100vh;
+    padding: max(20px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
+    display: flex;
+    justify-content: center;
+  }
+  main { width: 100%; max-width: 520px; }
+  h1 { font-size: 1.6rem; margin: 8px 0 4px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  .panel {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 20px;
+  }
+  .drop {
+    display: block;
+    border: 2px dashed var(--line);
+    border-radius: 12px;
+    padding: 34px 16px;
+    text-align: center;
+    cursor: pointer;
+    color: var(--muted);
+  }
+  .drop:hover, .drop.over, .drop:focus-within { border-color: var(--accent); color: var(--text); }
+  .drop strong { display: block; color: var(--text); font-size: 1.05rem; margin-bottom: 4px; }
+  input[type=file] { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .file { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+  .file .name { overflow-wrap: anywhere; font-weight: 600; }
+  .file .size { color: var(--muted); white-space: nowrap; }
+  button {
+    font: inherit; font-weight: 600;
+    width: 100%;
+    padding: 14px 18px;
+    border-radius: 12px;
+    border: 0;
+    background: var(--accent);
+    color: var(--accent-ink);
+    cursor: pointer;
+  }
+  button:focus-visible, .drop:focus-within { outline: 3px solid #fff; outline-offset: 2px; }
+  button.ghost { background: transparent; color: var(--muted); border: 1px solid var(--line); margin-top: 10px; }
+  button:disabled { opacity: .5; cursor: default; }
+  .bar { height: 10px; background: var(--bg); border-radius: 99px; overflow: hidden; margin: 6px 0 10px; }
+  .bar > i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .25s; }
+  .status { color: var(--muted); font-size: .95rem; }
+  .pct { font-weight: 700; font-size: 1.4rem; }
+  .ok { color: var(--ok); font-weight: 600; margin: 0 0 14px; }
+  .err { color: var(--err); margin: 12px 0 0; }
+  .note { color: var(--muted); font-size: .85rem; margin-top: 18px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Auto Video Splitter</h1>
+  <p class="sub">Нарізає відео на частини по 2 хвилини. Усе відбувається у вашому браузері — відео нікуди не надсилається.</p>
+
+  <section class="panel" id="pick">
+    <label class="drop" id="drop">
+      <strong>Обрати відео</strong>
+      MP4, MOV, MKV, WebM, AVI та інші
+      <input type="file" id="file" accept="video/*,.mkv,.mov,.mp4,.m4v,.webm,.avi,.ts">
+    </label>
+    <p class="err" id="pickErr" hidden></p>
+  </section>
+
+  <section class="panel" id="ready" hidden>
+    <div class="file"><span class="name" id="fname"></span><span class="size" id="fsize"></span></div>
+    <button id="start">Нарізати по 120 секунд</button>
+    <button class="ghost" id="change">Обрати інше відео</button>
+  </section>
+
+  <section class="panel" id="work" hidden>
+    <div class="pct" id="pct">0%</div>
+    <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="barWrap"><i id="bar"></i></div>
+    <div class="status" id="status">Підготовка…</div>
+    <p class="err" id="workErr" hidden></p>
+    <button class="ghost" id="retry" hidden>Спробувати знову</button>
+  </section>
+
+  <section class="panel" id="done" hidden>
+    <p class="ok" id="doneText"></p>
+    <button id="download">Завантажити ZIP</button>
+    <button class="ghost" id="again">Нове відео</button>
+  </section>
+
+  <p class="note">Фрагменти вирізаються без перекодування, тому якість відео й звуку не змінюється. Розріз іде по найближчому ключовому кадру, тож тривалість фрагмента може трохи відрізнятися від 120 с. Не закривайте вкладку й не вимикайте екран під час обробки.</p>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/umd/ffmpeg.js"></script>
+<script>
+(() => {
+  const SEGMENT_SECONDS = 120;
+  const FFMPEG_BASE = "https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/umd";
+  const CORE_BASE = "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/umd";
+  const MAX_BYTES = 2 * 1024 * 1024 * 1024 - 1; // обмеження ffmpeg.wasm
+  const KEEP_EXT = ["mp4", "mov", "mkv", "webm", "m4v", "avi", "ts"];
+
+  const $ = (id) => document.getElementById(id);
+  const sections = ["pick", "ready", "work", "done"];
+  const show = (name) => sections.forEach((s) => ($(s).hidden = s !== name));
+
+  let file = null;
+  let ffmpeg = null;
+  let loaded = false;
+  let zipBlob = null;
+  let zipName = "video_parts.zip";
+  let wakeLock = null;
+
+  const fmtSize = (b) => b >= 1073741824 ? (b / 1073741824).toFixed(2) + " ГБ" : (b / 1048576).toFixed(1) + " МБ";
+  const setProgress = (p) => {
+    p = Math.max(0, Math.min(100, Math.round(p)));
+    $("pct").textContent = p + "%";
+    $("bar").style.width = p + "%";
+    $("barWrap").setAttribute("aria-valuenow", p);
+  };
+  const setStatus = (t) => ($("status").textContent = t);
+
+  // ---------- вибір файлу ----------
+  function chooseFile(f) {
+    $("pickErr").hidden = true;
+    if (!f) return;
+    const looksVideo = f.type.startsWith("video/") || /\.(mp4|mov|mkv|m4v|webm|avi|ts|flv|wmv|mpg|mpeg|3gp)$/i.test(f.name);
+    if (!looksVideo) { $("pickErr").textContent = "Це не схоже на відеофайл. Оберіть MP4, MOV, MKV або інший відеоформат."; $("pickErr").hidden = false; return; }
+    if (f.size > MAX_BYTES) { $("pickErr").textContent = "Файл більший за 2 ГБ — браузер не зможе його обробити. Оберіть менший файл."; $("pickErr").hidden = false; return; }
+    file = f;
+    $("fname").textContent = f.name;
+    $("fsize").textContent = fmtSize(f.size);
+    show("ready");
+  }
+  $("file").addEventListener("change", (e) => chooseFile(e.target.files[0]));
+  const drop = $("drop");
+  ["dragenter", "dragover"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
+  ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
+  drop.addEventListener("drop", (e) => chooseFile(e.dataTransfer.files[0]));
+  $("change").addEventListener("click", reset);
+  $("again").addEventListener("click", reset);
+  $("retry").addEventListener("click", () => { show("ready"); });
+
+  function reset() {
+    file = null; zipBlob = null;
+    $("file").value = "";
+    $("workErr").hidden = true; $("retry").hidden = true;
+    setProgress(0);
+    show("pick");
+  }
+
+  // ---------- ffmpeg ----------
+  async function blobURL(url, type) {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error("Не вдалося завантажити компонент обробки (" + r.status + ")");
+    return URL.createObjectURL(new Blob([await r.arrayBuffer()], { type }));
+  }
+
+  async function ensureFFmpeg() {
+    if (loaded) return;
+    setStatus("Завантаження обробника відео (один раз, ~30 МБ)…");
+    ffmpeg = new FFmpegWASM.FFmpeg();
+    await ffmpeg.load({
+      classWorkerURL: await blobURL(FFMPEG_BASE + "/814.ffmpeg.js", "text/javascript"),
+      coreURL: await blobURL(CORE_BASE + "/ffmpeg-core.js", "text/javascript"),
+      wasmURL: await blobURL(CORE_BASE + "/ffmpeg-core.wasm", "application/wasm"),
+    });
+    loaded = true;
+  }
+
+  const toSec = (h, m, s) => (+h) * 3600 + (+m) * 60 + parseFloat(s);
+
+  // ---------- ZIP (без стиснення, щоб зберегти якість і швидкість) ----------
+  const CRC = (() => {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+    return t;
+  })();
+  function crc32(buf) {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) c = CRC[(c ^ buf[i]) & 255] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+  function buildZip(entries) {
+    const enc = new TextEncoder();
+    const d = new Date();
+    const dosTime = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+    const dosDate = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+    const parts = [], central = [];
+    let offset = 0;
+    for (const e of entries) {
+      const name = enc.encode(e.name);
+      const crc = crc32(e.data);
+      const lh = new DataView(new ArrayBuffer(30));
+      lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true);
+      lh.setUint16(8, 0, true); lh.setUint16(10, dosTime, true); lh.setUint16(12, dosDate, true);
+      lh.setUint32(14, crc, true); lh.setUint32(18, e.data.length, true); lh.setUint32(22, e.data.length, true);
+      lh.setUint16(26, name.length, true); lh.setUint16(28, 0, true);
+      parts.push(lh.buffer, name, e.data);
+      const ch = new DataView(new ArrayBuffer(46));
+      ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true);
+      ch.setUint16(10, 0, true); ch.setUint16(12, dosTime, true); ch.setUint16(14, dosDate, true);
+      ch.setUint32(16, crc, true); ch.setUint32(20, e.data.length, true); ch.setUint32(24, e.data.length, true);
+      ch.setUint16(28, name.length, true); ch.setUint32(42, offset, true);
+      central.push(ch.buffer, name);
+      offset += 30 + name.length + e.data.length;
+    }
+    const cdSize = central.reduce((s, p) => s + (p.byteLength ?? p.length), 0);
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true);
+    end.setUint16(8, entries.length, true); end.setUint16(10, entries.length, true);
+    end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+    return new Blob([...parts, ...central, end.buffer], { type: "application/zip" });
+  }
+
+  // ---------- головний процес ----------
+  async function run() {
+    show("work");
+    $("workErr").hidden = true; $("retry").hidden = true;
+    setProgress(0);
+    try { if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); } catch {}
+
+    const dot = file.name.lastIndexOf(".");
+    const base = (dot > 0 ? file.name.slice(0, dot) : file.name).replace(/[\\/:*?"<>|]+/g, "_");
+    let ext = dot > 0 ? file.name.slice(dot + 1).toLowerCase() : "";
+    if (!KEEP_EXT.includes(ext)) ext = "mkv";
+
+    let duration = 0, mounted = false;
+    const onLog = ({ message }) => {
+      const dm = message.match(/Duration:\s*(\d+):(\d+):(\d+\.?\d*)/);
+      if (dm && !duration) {
+        duration = toSec(dm[1], dm[2], dm[3]);
+        setStatus("Знайдено відео тривалістю " + Math.round(duration) + " с. Приблизно фрагментів: " + Math.ceil(duration / SEGMENT_SECONDS));
+      }
+      const tm = message.match(/time=(\d+):(\d+):(\d+\.?\d*)/);
+      if (tm && duration) {
+        setProgress((toSec(tm[1], tm[2], tm[3]) / duration) * 90);
+        setStatus("Нарізка відео…");
+      }
+    };
+
+    try {
+      await ensureFFmpeg();
+      ffmpeg.on("log", onLog);
+      setStatus("Читання файлу…");
+
+      let inputPath;
+      try {
+        try { await ffmpeg.createDir("/in"); } catch {}
+        await ffmpeg.mount("WORKERFS", { files: [file] }, "/in");
+        mounted = true;
+        inputPath = "/in/" + file.name;
+      } catch {
+        inputPath = "input." + (dot > 0 ? file.name.slice(dot + 1) : "mp4");
+        await ffmpeg.writeFile(inputPath, new Uint8Array(await file.arrayBuffer()));
+      }
+
+      const code = await ffmpeg.exec([
+        "-i", inputPath,
+        "-map", "0:v?", "-map", "0:a?",
+        "-c", "copy",
+        "-f", "segment",
+        "-segment_time", String(SEGMENT_SECONDS),
+        "-reset_timestamps", "1",
+        "part_%03d." + ext,
+      ]);
+      if (code !== 0) throw new Error("Не вдалося обробити цей файл. Спробуйте інше відео або формат MP4.");
+
+      setProgress(92);
+      setStatus("Пакування в ZIP…");
+      const list = (await ffmpeg.listDir("/")).filter((f) => !f.isDir && /^part_\d+\./.test(f.name)).map((f) => f.name).sort();
+      if (!list.length) throw new Error("Фрагменти не створено. Можливо, файл пошкоджений.");
+
+      const entries = [];
+      for (let i = 0; i < list.length; i++) {
+        const data = await ffmpeg.readFile(list[i]);
+        const num = String(i + 1).padStart(3, "0");
+        entries.push({ name: base + "_part" + num + "." + ext, data });
+        await ffmpeg.deleteFile(list[i]);
+        setProgress(92 + ((i + 1) / list.length) * 7);
+      }
+      zipBlob = buildZip(entries);
+      zipName = base + "_parts.zip";
+      setProgress(100);
+
+      $("doneText").textContent = "Готово: " + entries.length + " " + plural(entries.length) + ", " + fmtSize(zipBlob.size) + ".";
+      show("done");
+    } catch (err) {
+      console.error(err);
+      let msg = err && err.message ? err.message : String(err);
+      if (/memory|alloc|out of/i.test(msg)) msg = "Не вистачило пам'яті пристрою. Спробуйте коротше або легше відео.";
+      $("workErr").textContent = msg;
+      $("workErr").hidden = false;
+      $("retry").hidden = false;
+      setStatus("Помилка");
+      loaded = false; // наступний запуск почне з чистого обробника
+      try { ffmpeg.terminate(); } catch {}
+    } finally {
+      try { ffmpeg.off("log", onLog); } catch {}
+      try { if (mounted) await ffmpeg.unmount("/in"); } catch {}
+      try { if (wakeLock) await wakeLock.release(); } catch {}
+      wakeLock = null;
+    }
+  }
+
+  function plural(n) {
+    const a = n % 10, b = n % 100;
+    if (a === 1 && b !== 11) return "фрагмент";
+    if (a >= 2 && a <= 4 && (b < 10 || b >= 20)) return "фрагменти";
+    return "фрагментів";
+  }
+
+  $("start").addEventListener("click", run);
+  $("download").addEventListener("click", () => {
+    if (!zipBlob) return;
+    const url = URL.createObjectURL(zipBlob);
+    const a = document.createElement("a");
+    a.href = url; a.download = zipName;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  });
+})();
+</script>
+</body>
+</html>
