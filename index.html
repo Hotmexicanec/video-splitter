@@ -180,14 +180,21 @@
     if (loaded) return;
     setStatus("Завантаження обробника відео (один раз, ~30 МБ)…");
     const workerURL = await blobURL(FFMPEG_BASE + "/814.ffmpeg.js", "text/javascript");
+    const ESM_BASE = CORE_BASE.replace("/umd", "/esm");
     const attempts = [
-      // спроба 1: ядро напряму з CDN
+      // спроба 1: ESM-ядро через blob (потрібне для module-воркера)
       async () => ({
         classWorkerURL: workerURL,
-        coreURL: CORE_BASE + "/ffmpeg-core.js",
-        wasmURL: CORE_BASE + "/ffmpeg-core.wasm",
+        coreURL: await blobURL(ESM_BASE + "/ffmpeg-core.js", "text/javascript"),
+        wasmURL: await blobURL(ESM_BASE + "/ffmpeg-core.wasm", "application/wasm"),
       }),
-      // спроба 2: ядро через локальні blob-посилання
+      // спроба 2: ESM-ядро напряму з CDN
+      async () => ({
+        classWorkerURL: workerURL,
+        coreURL: ESM_BASE + "/ffmpeg-core.js",
+        wasmURL: ESM_BASE + "/ffmpeg-core.wasm",
+      }),
+      // спроба 3: UMD-ядро через blob
       async () => ({
         classWorkerURL: workerURL,
         coreURL: await blobURL(CORE_BASE + "/ffmpeg-core.js", "text/javascript"),
